@@ -8,6 +8,7 @@ import android.content.ClipData;
 import android.net.Uri;
 import android.graphics.Typeface;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Gravity;
 import android.widget.*;
 import androidx.documentfile.provider.DocumentFile;
@@ -31,9 +32,15 @@ public class MainActivity extends Activity {
     private static final String KEY_ALIAS = "ATG_GITHUB_TOKEN_KEY";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private LinearLayout root, activeContainer, fileList, remoteList, repositoryList;
+    private ScrollView mainScroll, repositoryScroll;
+    private View editorOriginalParent;
+    private int editorOriginalIndex = -1;
+    private LinearLayout.LayoutParams editorOriginalParams;
+    private boolean allViewMode = false;
     private EditText tokenInput, repoInput, branchInput, messageInput;
     private EditText remotePathInput, searchInput, repositorySearchInput, editorInput, findInput, replaceInput, anchorInput, snippetInput;
-    private TextView folderLabel, statusLabel, remoteFileLabel;
+    private TextView folderLabel, statusLabel, remoteFileLabel, infoLabel, activityLamp, lineNumbers;
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private CheckBox selectAll, selectAllRepositories;
     private Spinner repositorySortSpinner, resultSortSpinner;
     private ArrayList<String> lastSearchResults = new ArrayList<>();
@@ -64,10 +71,36 @@ public class MainActivity extends Activity {
         buildScreen();
         String saved = decryptToken();
         if (saved != null) tokenInput.setText(saved);
+        handleIncomingIntent(getIntent());
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent); setIntent(intent); handleIncomingIntent(intent);
+    }
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_SEND.equals(action)) {
+            CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (shared != null && editorInput != null) { editorInput.setText(shared.toString()); status("Shared text received in ATG editor."); }
+            Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (uri != null) receiveSharedUri(uri);
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (uris != null) status("Received " + uris.size() + " shared file(s). Use the import folder/file picker to add them to the project.");
+        } else if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) receiveSharedUri(intent.getData());
+    }
+    private void receiveSharedUri(Uri uri) {
+        try {
+            String name = "shared-file";
+            android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null) { try { if (c.moveToFirst()) name = c.getString(0); } finally { c.close(); } }
+            status("Received file: " + name + ". Choose a project folder and import it to upload.");
+        } catch (Exception e) { status("Could not read shared file: " + safeMessage(e)); }
     }
 
     private void buildScreen() {
         ScrollView scroll = new ScrollView(this);
+        mainScroll = scroll;
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(16, 16, 16, 24);
@@ -75,13 +108,48 @@ public class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
 
+        LinearLayout topStatus = new LinearLayout(this);
+        topStatus.setOrientation(LinearLayout.HORIZONTAL);
+        topStatus.setGravity(Gravity.CENTER_VERTICAL);
+        activityLamp = label("●"); activityLamp.setTextSize(20); activityLamp.setTextColor(0xFF258BFF);
+        topStatus.addView(activityLamp, new LinearLayout.LayoutParams(dp(28), dp(32)));
+        TextView topCaption = label("ATG Activity"); topCaption.setTypeface(null, Typeface.BOLD);
+        topStatus.addView(topCaption, new LinearLayout.LayoutParams(0, -2, 1));
+        Button help = button("راهنمای برنامه");
+        help.setOnClickListener(v -> showHelp());
+        topStatus.addView(help);
+        add(topStatus, 5);
+        infoLabel = label("راهنما: مخزن را انتخاب کنید، فایل‌ها را بارگذاری و تغییرات را ثبت کنید.\nGuide: Select a repository, load files, then commit your changes.");
+        infoLabel.setTextSize(12); infoLabel.setPadding(dp(10), dp(9), dp(10), dp(9));
+        infoLabel.setBackgroundColor(0xFFEAF1FA); add(infoLabel, 8);
+
         TextView title = new TextView(this);
         title.setText("ATG  |  Android to GitHub");
         title.setTextSize(23); title.setTypeface(null, Typeface.BOLD);
         title.setTextColor(0xFF17243A); add(title, 8);
         TextView subtitle = new TextView(this);
         subtitle.setText("Repository Manager  •  Upload • Edit • Search • Delete");
-        subtitle.setTextSize(13); subtitle.setTextColor(0xFF566273); add(subtitle, 12);
+        subtitle.setTextSize(13); subtitle.setTextColor(0xFF566273); add(subtitle, 6);
+        Button globalDelete = button("DELETE");
+        globalDelete.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFFB42318));
+        globalDelete.setOnClickListener(v -> {
+            if (!selectedRepositories.isEmpty()) confirmRepositoryDeletion(false);
+            else if (!openedRemotePath.isEmpty()) confirmDeleteRemote();
+            else status("Select repository/repositories or open a remote file first.");
+        });
+        add(globalDelete, 6);
+        beginCard("The Mgit Keys");
+        LinearLayout mgitRow = new LinearLayout(this); mgitRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] mgitNames = {"Config", "Add Remote", "Delete Remote", "Pull", "Push", "Commit", "All To Stage"};
+        for (String name : mgitNames) {
+            Button key = button(name); key.setTextSize(10);
+            key.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFFFFE89A));
+            key.setTextColor(0xFF493A00);
+            LinearLayout.LayoutParams kp = new LinearLayout.LayoutParams(0, dp(34), 1);
+            kp.setMargins(dp(1), 0, dp(1), 0); mgitRow.addView(key, kp);
+            key.setOnClickListener(v -> runMgitAction(name));
+        }
+        add(mgitRow, 8); endCard();
 
         // One unified transfer card: token, target project, local files, loading and final commit.
         LinearLayout transferCard = new LinearLayout(this);
@@ -138,7 +206,7 @@ public class MainActivity extends Activity {
         add(upload, 4);
 
         activeContainer = root;
-
+        beginCard("Open Repository / Repository Operations");
         section("1. Repository Manager");
         Button refreshRepositories = button("Load / Refresh My Repositories");
         refreshRepositories.setOnClickListener(v -> loadRepositories()); add(refreshRepositories, 6);
@@ -160,7 +228,35 @@ public class MainActivity extends Activity {
             }
         });
         add(selectAllRepositories, 4);
-        repositoryList = listBox(); add(repositoryList, 6);
+        LinearLayout repositoryActions = new LinearLayout(this);
+        repositoryActions.setOrientation(LinearLayout.HORIZONTAL);
+        Button copyRepositoryList = button("Copy Repository List");
+        copyRepositoryList.setOnClickListener(v -> copyRepositoryNames(false));
+        Button copySelectedRepositories = button("Copy Selected Names");
+        copySelectedRepositories.setOnClickListener(v -> copyRepositoryNames(true));
+        repositoryActions.addView(copyRepositoryList, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams selectedCopyParams = new LinearLayout.LayoutParams(0, -2, 1);
+        selectedCopyParams.leftMargin = dp(6);
+        repositoryActions.addView(copySelectedRepositories, selectedCopyParams);
+        add(repositoryActions, 6);
+        Button toggleRepositoryList = button("Hide / Show Repository List");
+        toggleRepositoryList.setOnClickListener(v -> {
+            if (repositoryScroll.getVisibility() == View.VISIBLE) {
+                repositoryScroll.setVisibility(View.GONE);
+                toggleRepositoryList.setText("Show Repository List");
+            } else {
+                repositoryScroll.setVisibility(View.VISIBLE);
+                toggleRepositoryList.setText("Hide Repository List");
+            }
+        });
+        add(toggleRepositoryList, 6);
+        repositoryScroll = new ScrollView(this);
+        repositoryScroll.setFillViewport(true);
+        repositoryList = listBox();
+        repositoryScroll.addView(repositoryList, new ScrollView.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams repositoryScrollParams = new LinearLayout.LayoutParams(-1, dp(360));
+        repositoryScrollParams.bottomMargin = dp(6);
+        (activeContainer == null ? root : activeContainer).addView(repositoryScroll, repositoryScrollParams);
         Button deleteSelectedRepositories = button("Delete Selected Repository / Repositories");
         deleteSelectedRepositories.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFFB42318));
         deleteSelectedRepositories.setOnClickListener(v -> confirmRepositoryDeletion(false)); add(deleteSelectedRepositories, 6);
@@ -171,6 +267,16 @@ public class MainActivity extends Activity {
         repositoryNote.setTextSize(12); repositoryNote.setTextColor(0xFF667085); add(repositoryNote, 12);
 
         section("4. GitHub repository files");
+        LinearLayout repoFileActions = new LinearLayout(this); repoFileActions.setOrientation(LinearLayout.HORIZONTAL);
+        Button repoLoad = button("Load"), createFile = button("Create New File"), createFolder = button("Create New Folder");
+        for (Button action : new Button[]{repoLoad, createFile, createFolder}) {
+            action.setTextSize(10); action.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFFB9D8FF));
+            action.setTextColor(0xFF17365F); repoFileActions.addView(action, new LinearLayout.LayoutParams(0, dp(38), 1));
+        }
+        repoLoad.setOnClickListener(v -> loadRemoteFiles());
+        createFile.setOnClickListener(v -> createRepositoryItem(false));
+        createFolder.setOnClickListener(v -> createRepositoryItem(true));
+        add(repoFileActions, 6);
         remotePathInput = edit("Remote file path (example: app/src/MainActivity.java)", false);
         searchInput = edit("Search file names or code content", false);
         resultSortSpinner = sortSpinner(new String[]{"Path A-Z", "Path Z-A", "Extension A-Z", "Shortest path first", "Longest path first"});
@@ -188,7 +294,35 @@ public class MainActivity extends Activity {
 
         section("5. Code editor and automatic changes");
         editorInput = multiline("Remote file content appears here. You can edit it.");
-        add(editorInput, 6);
+        editorInput.setMinLines(5); editorInput.setMaxLines(12);
+        editorInput.setVerticalScrollBarEnabled(true);
+        editorInput.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        editorInput.setOnTouchListener((view, event) -> {
+            if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
+            if ((event.getAction() & android.view.MotionEvent.ACTION_MASK) == android.view.MotionEvent.ACTION_UP && view.getParent() != null) {
+                view.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+            return false;
+        });
+        LinearLayout editorFrame = new LinearLayout(this);
+        editorFrame.setOrientation(LinearLayout.HORIZONTAL);
+        editorFrame.setBackgroundColor(0xFFFFFFFF);
+        lineNumbers = label("1"); lineNumbers.setTypeface(Typeface.MONOSPACE);
+        lineNumbers.setTextColor(0xFF8993A3); lineNumbers.setGravity(Gravity.TOP | Gravity.RIGHT);
+        lineNumbers.setPadding(dp(7), dp(10), dp(7), dp(10));
+        editorFrame.addView(lineNumbers, new LinearLayout.LayoutParams(dp(38), -1));
+        editorFrame.addView(editorInput, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams editorFrameParams = new LinearLayout.LayoutParams(-1, -2);
+        editorFrameParams.bottomMargin = dp(4); activeContainer.addView(editorFrame, editorFrameParams);
+        editorInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) { updateLineNumbers(s); }
+            public void afterTextChanged(android.text.Editable e) {}
+        });
+        updateLineNumbers(editorInput.getText());
+        Button allView = button("All View");
+        allView.setOnClickListener(v -> enterAllViewMode());
+        add(allView, 6);
         LinearLayout pasteRow = new LinearLayout(this);
         pasteRow.setOrientation(LinearLayout.HORIZONTAL);
         Button paste = button("Paste");
@@ -221,7 +355,22 @@ public class MainActivity extends Activity {
         statusLabel.setPadding(8, dp(10), 8, dp(10)); add(statusLabel, 8);
         TextView note = label("Security: token is encrypted with Android Keystore. ATG sends GitHub API requests only to api.github.com. Use a fine-grained token limited to this repository with Contents: Read and write. Deletions and replacements require confirmation or an explicit Save action.");
         note.setTextSize(12); note.setTextColor(0xFF667085); add(note, 8);
+        endCard();
     }
+
+    private LinearLayout beginCard(String title) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(10), dp(8), dp(10), dp(10));
+        card.setBackgroundColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(12);
+        root.addView(card, params);
+        activeContainer = card;
+        if (title != null && !title.isEmpty()) section(title);
+        return card;
+    }
+    private void endCard() { activeContainer = root; }
 
     private LinearLayout listBox() {
         LinearLayout box = new LinearLayout(this);
@@ -238,9 +387,9 @@ public class MainActivity extends Activity {
     }
     private int dp(int value) { return (int)(value * getResources().getDisplayMetrics().density + 0.5f); }
     private void section(String text) {
-        TextView t = new TextView(this); t.setText(text); t.setTextSize(17);
+        TextView t = new TextView(this); t.setText(text); t.setTextSize(15);
         t.setTypeface(null, Typeface.BOLD); t.setTextColor(0xFF1D3557);
-        t.setPadding(0, dp(12), 0, dp(6)); add(t, 4);
+        t.setPadding(0, dp(7), 0, dp(4)); add(t, 3);
     }
     private EditText edit(String hint, boolean password) {
         EditText e = new EditText(this); e.setSingleLine(true); e.setTextSize(14);
@@ -281,6 +430,9 @@ public class MainActivity extends Activity {
     private Button button(String text) {
         Button b = new Button(this); b.setText(text); b.setAllCaps(false); b.setTextSize(14);
         b.setTextColor(0xFFFFFFFF);
+        b.setTextSize(12);
+        b.setMinHeight(dp(36)); b.setMinimumHeight(dp(36)); b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setPadding(dp(6), dp(2), dp(6), dp(2));
         b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF2457A6)); return b;
     }
 
@@ -454,33 +606,103 @@ public class MainActivity extends Activity {
     }
 
     private void confirmRepositoryTargets(ArrayList<String> targets, String required) {
+        StringBuilder fullText = new StringBuilder(required);
+        for (String name : targets) fullText.append("\n").append(name);
+        String confirmationText = fullText.toString();
         StringBuilder names = new StringBuilder();
-        int shown = Math.min(targets.size(), 30);
-        for (int i = 0; i < shown; i++) names.append("• ").append(targets.get(i)).append("\n");
-        if (targets.size() > shown) names.append("... and ").append(targets.size() - shown).append(" more\n");
+        for (String name : targets) names.append("• ").append(name).append("\n");
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), 0);
-        TextView warning = label("This permanently deletes the selected GitHub repositories, including their issues, settings and repository history. This cannot be undone from ATG.\n\n" + names + "\nType exactly: " + required);
+        TextView warning = label("This permanently deletes the selected GitHub repositories, including their issues, settings and repository history. This cannot be undone from ATG.\n\n" + names);
         box.addView(warning);
         EditText confirmation = new EditText(this);
-        confirmation.setSingleLine(true); confirmation.setTextSize(14);
-        confirmation.setHint("Confirmation phrase is filled automatically");
-        confirmation.setText(required);
-        confirmation.setSelection(confirmation.getText().length());
+        confirmation.setSingleLine(false); confirmation.setMinLines(4); confirmation.setMaxLines(10);
+        confirmation.setTextSize(13);
+        confirmation.setHint("Complete confirmation text is filled automatically");
+        confirmation.setTextColor(0xFF202124);
+        confirmation.setHintTextColor(0xFF777777);
+        confirmation.setGravity(Gravity.TOP | Gravity.START);
         confirmation.setPadding(dp(12), dp(8), dp(12), dp(8));
         confirmation.setBackgroundColor(0xFFFFFFFF);
-        LinearLayout.LayoutParams confirmParams = new LinearLayout.LayoutParams(-1, dp(48));
+        confirmation.setVerticalScrollBarEnabled(true);
+        confirmation.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        LinearLayout.LayoutParams confirmParams = new LinearLayout.LayoutParams(-1, dp(130));
         confirmParams.topMargin = dp(10); box.addView(confirmation, confirmParams);
+        Button copyText = button("Copy Full Confirmation Text");
+        copyText.setOnClickListener(v -> {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("ATG repository deletion confirmation", confirmationText));
+            status("Complete confirmation text copied.");
+        });
+        box.addView(copyText);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("PERMANENT repository deletion")
                 .setView(box).setNegativeButton("Cancel", (d,w) -> {})
                 .setPositiveButton("Delete permanently", null).create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (!required.equals(confirmation.getText().toString().trim())) {
-                confirmation.setError("Text does not match. Nothing was deleted."); return;
-            }
-            dialog.dismiss(); deleteRepositories(new ArrayList<>(targets));
-        }));
+        dialog.setOnShowListener(ignored -> {
+            confirmation.setText(confirmationText);
+            confirmation.setSelection(0);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (!confirmationText.equals(confirmation.getText().toString().trim())) {
+                    confirmation.setError("The complete text must match. Nothing was deleted."); return;
+                }
+                dialog.dismiss(); deleteRepositories(new ArrayList<>(targets));
+            });
+        });
         dialog.show();
+    }
+
+    private void copyRepositoryNames(boolean selectedOnly) {
+        StringBuilder text = new StringBuilder();
+        for (RepositoryEntry repo : repositories) {
+            if (!selectedOnly || selectedRepositories.contains(repo.fullName)) {
+                if (text.length() > 0) text.append("\n");
+                text.append(repo.fullName);
+            }
+        }
+        if (text.length() == 0) { status(selectedOnly ? "No repositories are selected." : "No repository list is loaded."); return; }
+        android.content.ClipboardManager cm = (android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("ATG repository names", text.toString()));
+        status((selectedOnly ? "Selected repository names" : "Repository list") + " copied.");
+    }
+
+    private void enterAllViewMode() {
+        if (allViewMode || editorInput == null) return;
+        editorOriginalParent = (View) editorInput.getParent();
+        if (editorOriginalParent instanceof android.view.ViewGroup) {
+            android.view.ViewGroup parent = (android.view.ViewGroup) editorOriginalParent;
+            editorOriginalIndex = parent.indexOfChild(editorInput);
+            ViewGroup.LayoutParams params = editorInput.getLayoutParams();
+            editorOriginalParams = params instanceof LinearLayout.LayoutParams ? new LinearLayout.LayoutParams((LinearLayout.LayoutParams) params) : new LinearLayout.LayoutParams(-1, -2);
+            parent.removeView(editorInput);
+        }
+        editorInput.setTextSize(14);
+        editorInput.setPadding(dp(12), dp(12), dp(12), dp(12));
+        editorInput.setBackgroundColor(0xFFFFFFFF);
+        editorInput.setGravity(Gravity.TOP | Gravity.START);
+        editorInput.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
+        setContentView(editorInput);
+        allViewMode = true;
+        editorInput.requestFocus();
+        status("All View: press the device Back button to return to the main screen.");
+    }
+
+    private void exitAllViewMode() {
+        if (!allViewMode) return;
+        if (editorInput.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) editorInput.getParent()).removeView(editorInput);
+        }
+        setContentView(mainScroll);
+        if (editorOriginalParent instanceof android.view.ViewGroup) {
+            android.view.ViewGroup parent = (android.view.ViewGroup) editorOriginalParent;
+            int index = Math.max(0, Math.min(editorOriginalIndex, parent.getChildCount()));
+            parent.addView(editorInput, index, editorOriginalParams);
+        }
+        allViewMode = false;
+    }
+
+    @Override public void onBackPressed() {
+        if (allViewMode) { exitAllViewMode(); return; }
+        super.onBackPressed();
     }
 
     private void deleteRepositories(ArrayList<String> targets) {
@@ -677,7 +899,78 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void status(String text) { if (statusLabel != null) statusLabel.setText(text); }
+    private void updateLineNumbers(CharSequence text) {
+        if (lineNumbers == null) return;
+        int count = 1;
+        for (int i = 0; i < text.length(); i++) if (text.charAt(i) == '\n') count++;
+        StringBuilder numbers = new StringBuilder();
+        for (int i = 1; i <= count; i++) { if (i > 1) numbers.append('\n'); numbers.append(i); }
+        lineNumbers.setText(numbers.toString());
+    }
+    private void status(String text) {
+        if (statusLabel != null) statusLabel.setText(text);
+        if (infoLabel != null) infoLabel.setText("نتیجه عملیات: " + text + "\nOperation result: " + text);
+        if (activityLamp != null) {
+            String lower = text == null ? "" : text.toLowerCase(Locale.ROOT);
+            int color = (lower.contains("loading") || lower.contains("uploading") || lower.contains("saving") || lower.contains("creating") || lower.contains("deleting") || lower.contains("working")) ? 0xFF258BFF : ((lower.contains("failed") || lower.contains("error") || text.contains("ناموفق")) ? 0xFFE54848 : 0xFF20A66A);
+            activityLamp.setTextColor(color);
+            activityLamp.setText("●");
+            uiHandler.removeCallbacksAndMessages(activityLamp);
+            if (!(lower.contains("loading") || lower.contains("uploading") || lower.contains("saving") || lower.contains("creating") || lower.contains("deleting") || lower.contains("working"))) {
+                Runnable reset = () -> activityLamp.setTextColor(0xFF98A2B3);
+                uiHandler.postDelayed(reset, 2000);
+            }
+        }
+    }
+    private void showHelp() {
+        new AlertDialog.Builder(this).setTitle("راهنمای برنامه | ATG Help")
+            .setMessage("فارسی:\n۱. توکن GitHub را وارد و ذخیره کنید.\n۲. مخزن و شاخه را مشخص کنید.\n۳. برای مشاهده فایل‌ها Load را بزنید.\n۴. فایل‌ها را ویرایش یا ایجاد کنید و با Commit ثبت کنید.\n۵. عملیات حساس حذف را با دقت تأیید کنید.\n\nEnglish:\n1. Enter and securely save your GitHub token.\n2. Set repository and branch.\n3. Tap Load to view repository files.\n4. Edit or create files and commit changes.\n5. Confirm destructive actions carefully.")
+            .setPositiveButton("OK", null).show();
+    }
+    private void runMgitAction(String action) {
+        switch (action) {
+            case "Config":
+                new AlertDialog.Builder(this).setTitle("Config").setMessage("Configure the repository, branch, token and commit message in the fields below.\nتنظیمات مخزن، شاخه، توکن و پیام Commit در کادرهای اصلی انجام می‌شود.").setPositiveButton("OK", null).show(); break;
+            case "Add Remote": case "Delete Remote": manageRemoteTarget(action.equals("Add Remote")); break;
+            case "Pull": loadRemoteFiles(); break;
+            case "Push": startUpload(); break;
+            case "Commit": saveRemoteFile(); break;
+            case "All To Stage":
+                if (selectAll != null) selectAll.setChecked(true);
+                status("All local project files selected for the next upload/commit.\nهمه فایل‌های محلی برای ارسال و ثبت انتخاب شدند."); break;
+        }
+    }
+    private void manageRemoteTarget(boolean addTarget) {
+        EditText target = new EditText(this); target.setSingleLine(true); target.setHint("owner/repository");
+        new AlertDialog.Builder(this).setTitle(addTarget ? "Add Remote" : "Delete Remote")
+            .setView(target).setNegativeButton("Cancel", null).setPositiveButton(addTarget ? "Add" : "Delete", (d,w) -> {
+                String value = target.getText().toString().trim();
+                if (!value.matches("[^/\s]+/[^/\s]+")) { status("Enter a valid owner/repository."); return; }
+                android.content.SharedPreferences sp = getSharedPreferences("atg_remotes", MODE_PRIVATE);
+                java.util.Set<String> saved = new java.util.HashSet<>(sp.getStringSet("targets", new java.util.HashSet<>()));
+                if (addTarget) saved.add(value); else saved.remove(value);
+                sp.edit().putStringSet("targets", saved).apply();
+                status((addTarget ? "Remote target added: " : "Remote target removed: ") + value);
+            }).show();
+    }
+    private void createRepositoryItem(boolean folder) {
+        EditText name = new EditText(this); name.setSingleLine(true);
+        name.setHint(folder ? "folder-name" : "path/file.txt");
+        new AlertDialog.Builder(this).setTitle(folder ? "Create New Folder" : "Create New File").setView(name)
+            .setNegativeButton("Cancel", null).setPositiveButton("Create", (d,w) -> {
+                String path = name.getText().toString().trim();
+                if (path.isEmpty() || path.startsWith("/") || path.contains("..")) { status("Enter a valid relative path."); return; }
+                if (folder) path = path.replaceAll("/+$", "") + "/.gitkeep";
+                final String finalPath = path; final GitHubApi client;
+                try { client = api(); } catch (Exception e) { status(safeMessage(e)); return; }
+                final String content = folder ? "" : "";
+                status("Creating " + finalPath + "...");
+                worker.execute(() -> { try {
+                    String result = client.putFile(finalPath, content, "", "Create " + finalPath);
+                    final String done = result; runOnUiThread(() -> { status(done); loadRemoteFiles(); });
+                } catch (Exception e) { runOnUiThread(() -> status("Create failed: " + safeMessage(e))); } });
+            }).show();
+    }
     private void encryptToken(String token) throws Exception {
         SecretKey key = getOrCreateKey();
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key);
