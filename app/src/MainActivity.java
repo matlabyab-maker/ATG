@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
     private static final int PICK_FOLDER = 41;
     private static final String KEY_ALIAS = "ATG_GITHUB_TOKEN_KEY";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private LinearLayout root, fileList, remoteList, repositoryList;
+    private LinearLayout root, activeContainer, fileList, remoteList, repositoryList;
     private EditText tokenInput, repoInput, branchInput, messageInput;
     private EditText remotePathInput, searchInput, repositorySearchInput, editorInput, findInput, replaceInput, anchorInput, snippetInput;
     private TextView folderLabel, statusLabel, remoteFileLabel;
@@ -83,7 +83,17 @@ public class MainActivity extends Activity {
         subtitle.setText("Repository Manager  •  Upload • Edit • Search • Delete");
         subtitle.setTextSize(13); subtitle.setTextColor(0xFF566273); add(subtitle, 12);
 
-        section("1. GitHub connection");
+        // One unified transfer card: token, target project, local files, loading and final commit.
+        LinearLayout transferCard = new LinearLayout(this);
+        transferCard.setOrientation(LinearLayout.VERTICAL);
+        transferCard.setPadding(dp(12), dp(10), dp(12), dp(12));
+        transferCard.setBackgroundColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+        cardParams.bottomMargin = dp(14);
+        root.addView(transferCard, cardParams);
+        activeContainer = transferCard;
+
+        section("GitHub Upload / Project Transfer");
         tokenInput = edit("Personal Access Token", true);
         tokenInput.setHint("github_pat_...");
         repoInput = edit("Repository: owner/repository", false);
@@ -97,9 +107,39 @@ public class MainActivity extends Activity {
             try { encryptToken(token); status("Token encrypted and saved on this device."); }
             catch (Exception e) { status("Token save failed: " + safeMessage(e)); }
         });
-        add(saveToken, 10);
+        add(saveToken, 8);
 
-        section("2. Repository Manager");
+        Button choose = button("Import / Choose Project Folder");
+        choose.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(i, PICK_FOLDER);
+        });
+        add(choose, 6);
+        folderLabel = label("No project folder selected"); add(folderLabel, 6);
+
+        selectAll = new CheckBox(this); selectAll.setText("Select all project files");
+        selectAll.setOnCheckedChangeListener((b, checked) -> {
+            for (FileEntry e : entries) {
+                if (checked) selectedPaths.add(e.path); else selectedPaths.remove(e.path);
+                CheckBox cb = rowChecks.get(e.path); if (cb != null) cb.setChecked(checked);
+            }
+        });
+        add(selectAll, 4);
+        fileList = listBox(); add(fileList, 6);
+        Button refreshLocal = button("Load / Refresh Project File List");
+        refreshLocal.setOnClickListener(v -> { if (selectedFolder != null) scanFolder(); else status("Choose a project folder first."); });
+        add(refreshLocal, 6);
+        Button loadRemoteForTransfer = button("Load / Refresh GitHub Project Files");
+        loadRemoteForTransfer.setOnClickListener(v -> loadRemoteFiles()); add(loadRemoteForTransfer, 6);
+        Button upload = button("FINAL COMMIT  •  Upload Selected Files / Folder / Project");
+        upload.setOnClickListener(v -> startUpload());
+        upload.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF187A45));
+        add(upload, 4);
+
+        activeContainer = root;
+
+        section("1. Repository Manager");
         Button refreshRepositories = button("Load / Refresh My Repositories");
         refreshRepositories.setOnClickListener(v -> loadRepositories()); add(refreshRepositories, 6);
         repositorySearchInput = edit("Search my repositories by name", false);
@@ -127,38 +167,11 @@ public class MainActivity extends Activity {
         Button deleteAllRepositories = button("Delete ALL My Listed Repositories");
         deleteAllRepositories.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF8A1C13));
         deleteAllRepositories.setOnClickListener(v -> confirmRepositoryDeletion(true)); add(deleteAllRepositories, 6);
-        TextView repositoryNote = label("Token settings for this section: Repository access = All repositories; Metadata = Read-only; Administration = Read and write. For file upload/editing also enable Contents = Read and write. This list includes repositories owned by your personal account, not organization-owned or collaborator-only repositories.");
+        TextView repositoryNote = label("Token settings: Repository access = All repositories; Metadata = Read-only; Administration = Read and write. For file upload/editing enable Contents = Read and write. This list includes repositories owned by your personal account.");
         repositoryNote.setTextSize(12); repositoryNote.setTextColor(0xFF667085); add(repositoryNote, 12);
-
-        section("3. Android file explorer / Upload");
-        Button choose = button("Choose Folder");
-        choose.setOnClickListener(v -> {
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            startActivityForResult(i, PICK_FOLDER);
-        });
-        add(choose, 6);
-        folderLabel = label("No folder selected"); add(folderLabel, 6);
-
-        selectAll = new CheckBox(this); selectAll.setText("Select all local files");
-        selectAll.setOnCheckedChangeListener((b, checked) -> {
-            for (FileEntry e : entries) {
-                if (checked) selectedPaths.add(e.path); else selectedPaths.remove(e.path);
-                CheckBox cb = rowChecks.get(e.path); if (cb != null) cb.setChecked(checked);
-            }
-        });
-        add(selectAll, 4);
-        fileList = listBox(); add(fileList, 8);
-        Button upload = button("Upload Selected Files + Commit");
-        upload.setOnClickListener(v -> startUpload()); add(upload, 6);
-        Button refreshLocal = button("Refresh Local Folder List");
-        refreshLocal.setOnClickListener(v -> { if (selectedFolder != null) scanFolder(); });
-        add(refreshLocal, 12);
 
         section("4. GitHub repository files");
         remotePathInput = edit("Remote file path (example: app/src/MainActivity.java)", false);
-        Button refreshRemote = button("Load / Refresh Repository Files");
-        refreshRemote.setOnClickListener(v -> loadRemoteFiles()); add(refreshRemote, 6);
         searchInput = edit("Search file names or code content", false);
         resultSortSpinner = sortSpinner(new String[]{"Path A-Z", "Path Z-A", "Extension A-Z", "Shortest path first", "Longest path first"});
         add(resultSortSpinner, 4);
@@ -221,7 +234,7 @@ public class MainActivity extends Activity {
     }
     private void add(View v, int bottom) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-        p.bottomMargin = dp(bottom); root.addView(v, p);
+        p.bottomMargin = dp(bottom); (activeContainer == null ? root : activeContainer).addView(v, p);
     }
     private int dp(int value) { return (int)(value * getResources().getDisplayMetrics().density + 0.5f); }
     private void section(String text) {
@@ -234,7 +247,7 @@ public class MainActivity extends Activity {
         e.setHint(hint); e.setPadding(dp(12), dp(8), dp(12), dp(8)); e.setBackgroundColor(0xFFFFFFFF);
         if (password) e.setInputType(0x00000081);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(48));
-        p.bottomMargin = dp(7); root.addView(e, p); return e;
+        p.bottomMargin = dp(7); (activeContainer == null ? root : activeContainer).addView(e, p); return e;
     }
     private EditText multiline(String hint) {
         EditText e = new EditText(this); e.setHint(hint); e.setTextSize(13);
@@ -356,7 +369,7 @@ public class MainActivity extends Activity {
         });
     }
 
-     private void loadRepositories() {
+    private void loadRepositories() {
              final String token = currentToken();
         if (token == null || token.trim().isEmpty()) { status("Enter and save a GitHub token first."); return; }
         status("Loading repositories owned by your GitHub account...");
