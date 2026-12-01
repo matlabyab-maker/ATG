@@ -437,7 +437,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmSingleRepositoryDeletion(String fullName) {
-        confirmRepositoryTargets(new ArrayList<>(Collections.singletonList(fullName)), fullName);
+        confirmRepositoryTargets(new ArrayList<>(Collections.singletonList(fullName)), "DELETE 1");
     }
 
     private void confirmRepositoryDeletion(boolean all) {
@@ -448,7 +448,8 @@ public class MainActivity extends Activity {
             for (RepositoryEntry r : repositories) if (selectedRepositories.contains(r.fullName)) targets.add(r.fullName);
         }
         if (targets.isEmpty()) { status(all ? "No repositories are loaded." : "Select at least one repository."); return; }
-        String required = all ? "DELETE ALL" : (targets.size() == 1 ? targets.get(0) : "DELETE " + targets.size());
+        // Use the same count-based confirmation for single, selected and all-listed deletion.
+        String required = "DELETE " + targets.size();
         confirmRepositoryTargets(targets, required);
     }
 
@@ -463,7 +464,9 @@ public class MainActivity extends Activity {
         box.addView(warning);
         EditText confirmation = new EditText(this);
         confirmation.setSingleLine(true); confirmation.setTextSize(14);
-        confirmation.setHint("Type confirmation text");
+        confirmation.setHint("Confirmation phrase is filled automatically");
+        confirmation.setText(required);
+        confirmation.setSelection(confirmation.getText().length());
         confirmation.setPadding(dp(12), dp(8), dp(12), dp(8));
         confirmation.setBackgroundColor(0xFFFFFFFF);
         LinearLayout.LayoutParams confirmParams = new LinearLayout.LayoutParams(-1, dp(48));
