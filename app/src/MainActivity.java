@@ -8,6 +8,7 @@ import android.content.ClipData;
 import android.net.Uri;
 import android.graphics.Typeface;
 import android.view.View;
+import android.view.Gravity;
 import android.widget.*;
 import androidx.documentfile.provider.DocumentFile;
 import org.json.JSONArray;
@@ -355,7 +356,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void loadRepositories() {
+     private void loadRepositories() {
              final String token = currentToken();
         if (token == null || token.trim().isEmpty()) { status("Enter and save a GitHub token first."); return; }
         status("Loading repositories owned by your GitHub account...");
