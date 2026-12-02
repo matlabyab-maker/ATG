@@ -1,0 +1,29 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.atg.explorer'
+    compileSdk 35
+
+    sourceSets {
+        main.java.srcDirs = ['src']
+    }
+
+    defaultConfig {
+        applicationId 'com.atg.explorer'
+        minSdk 26
+        targetSdk 35
+        versionCode 7
+        versionName '3.16'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.documentfile:documentfile:1.0.1'
+}
