@@ -1,0 +1,30 @@
+ATG v3.15 - Requirements Ledger
+
+IMPLEMENTED IN THIS UPDATE
+- Two-pane GitHub repository file manager.
+- Selected repository summary moved to the top of the application workspace.
+- Root folders listed in the left pane.
+- Tapping a folder displays its immediate contents in the adjacent right pane.
+- Nested folder navigation and Up navigation.
+- File/folder multi-selection checkboxes.
+- Individual and group deletion through the existing Git tree commit operation.
+- Folder deletion removes all descendants.
+- Replace for one selected file, with local/source picker workflow already present.
+- Create New File button.
+- Create New Folder button.
+- New file/folder paths default to the currently opened folder.
+- Multi-word button labels stacked vertically and centered.
+- Standard button minimum target: 100 x 45 physical px.
+- Replace buttons enlarged relative to standard buttons.
+- Setup Developer Token field label, reusing the existing encrypted GitHub PAT storage.
+- Version advanced to 3.15 (versionCode 6).
+
+NOT IMPLEMENTED
+- None of the explicitly requested UI and repository file-manager items in this update are intentionally omitted.
+
+PARTIAL / NEEDS TESTING
+- Build has not been executed locally: this environment has no Gradle installation or Android SDK.
+- GitHub Actions build must be run after pushing to confirm Java/Android compilation.
+- Live testing is still required for folder navigation, create, replace, and single/group delete against a test repository.
+- Replace is intentionally one file per operation; folder replacement is not offered as a single action.
+- Button dimensions are Android dp layout targets (100 x 45 physical px), not fixed physical screen pixels; Android density scales them.
